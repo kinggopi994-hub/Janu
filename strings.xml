@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">JANU</string>
+    <string name="a11y_description">JANU reads the text that is visible on your screen when you ask it to, so it can read it aloud, explain it or translate it. It never reads password fields, does not store what it reads, and does nothing in the background without a visible notification. You can turn this off at any time.</string>
+</resources>

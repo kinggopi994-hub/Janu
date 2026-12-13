@@ -1,0 +1,2 @@
+-keep class ai.janu.core.** { *; }
+-keepclassmembers class * extends androidx.work.ListenableWorker { public <init>(...); }
