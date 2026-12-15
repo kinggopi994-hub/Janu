@@ -1,0 +1,107 @@
+name: Build Android APK
+
+# Run it from the "Actions" tab (Run workflow), on every push to main,
+# or push a tag like v1.0 to also attach the APK to a GitHub Release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write # only used to attach the APK to a Release on tag builds
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Secrets: Settings > Secrets and variables > Actions > Secrets
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+      # Variables (not secret): Settings > Secrets and variables > Actions > Variables
+      ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID || '0U7pUcfIxJzwwTseQz75' }}
+      ELEVENLABS_MODEL: ${{ vars.ELEVENLABS_MODEL }}
+      ELEVENLABS_LANGUAGE: ${{ vars.ELEVENLABS_LANGUAGE }}
+      REPLY_LANGUAGE: ${{ vars.REPLY_LANGUAGE || 'Telugu' }}
+
+    steps:
+      - name: Refuse to build a keyed APK in a public repository
+        # An APK contains its API keys in readable form, and anyone can download
+        # artifacts and release files from a public repo. Fail closed.
+        if: ${{ github.event.repository.private != true && (env.GEMINI_API_KEY != '' || env.ELEVENLABS_API_KEY != '') }}
+        run: |
+          echo "::error::This repository is public, so anyone could download an APK with your API keys inside it. Make the repository private, or delete the key secrets."
+          exit 1
+
+      - name: Warn when no keys are configured
+        if: ${{ env.GEMINI_API_KEY == '' }}
+        run: echo "::warning::GEMINI_API_KEY is not set - the APK will install, but Jarvis cannot answer questions."
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create the Flutter project
+        run: python3 jarvis_setup.py --no-analyze
+
+      - name: Write build settings
+        working-directory: jarvis_local
+        run: |
+          python3 - <<'PY'
+          import json, os
+          keys = ["GEMINI_API_KEY", "GEMINI_MODEL", "ELEVENLABS_API_KEY",
+                  "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+                  "ELEVENLABS_LANGUAGE", "REPLY_LANGUAGE"]
+          with open("dart_defines.json", "w", encoding="utf-8") as f:
+              json.dump({k: os.environ.get(k, "") for k in keys}, f)
+          PY
+
+      - name: flutter analyze (informational - deprecation notices are expected)
+        working-directory: jarvis_local
+        continue-on-error: true
+        run: flutter analyze
+
+      - name: Build release APK
+        working-directory: jarvis_local
+        run: |
+          flutter build apk --release --dart-define-from-file=dart_defines.json
+          cp build/app/outputs/flutter-apk/app-release.apk jarvis.apk
+          ls -l jarvis.apk
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: jarvis-apk
+          path: jarvis_local/jarvis.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attach the APK to a GitHub Release (tag builds only)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" jarvis_local/jarvis.apk \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Debug-signed APK for sideloading onto your own phone." \
+            || gh release upload "$GITHUB_REF_NAME" jarvis_local/jarvis.apk --clobber
+
+      - name: Summary
+        run: |
+          {
+            echo "### APK built"
+            echo "Download **jarvis-apk** from the Artifacts section at the bottom of this page."
+          } >> "$GITHUB_STEP_SUMMARY"
